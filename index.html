@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tre i rad (3+3) vs AI + Konfetti</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+    body { display:flex; min-height:100vh; align-items:center; justify-content:center; margin:0; background:#f6f7fb; }
+    .wrap { width:min(560px, 94vw); background:#fff; border-radius:16px; padding:18px; box-shadow:0 10px 30px rgba(0,0,0,.08); position:relative; }
+    h1 { font-size:18px; margin:0 0 10px; }
+    .meta { display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+    .pill { background:#eef2ff; border:1px solid #e3e8ff; color:#1f2a77; padding:8px 10px; border-radius:999px; font-size:13px; }
+    .status { font-weight:700; }
+    .board { margin-top:14px; display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+    button.cell {
+      aspect-ratio:1/1;
+      font-size:44px;
+      border-radius:14px;
+      border:2px solid #e7e7ef;
+      background:#fafbff;
+      cursor:pointer;
+      transition: transform .06s ease, border-color .12s ease, background .12s ease;
+      user-select:none;
+    }
+    button.cell:hover { transform: translateY(-1px); }
+    button.cell:active { transform: translateY(0px) scale(.99); }
+    button.cell.selected { border-color:#3b82f6; background:#eff6ff; }
+    button.cell.winning { border-color:#22c55e; background:#f0fdf4; }
+    .row { margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+    .help { font-size:13px; color:#444; line-height:1.35; }
+    .actions { display:flex; gap:8px; }
+    .actions button {
+      border-radius:12px;
+      border:1px solid #e7e7ef;
+      background:#fff;
+      padding:9px 12px;
+      cursor:pointer;
+      font-weight:700;
+    }
+    .actions button:hover { background:#fafafa; }
+    .small { font-size:12px; color:#666; }
+    code { background:#f2f2f2; padding:1px 6px; border-radius:6px; }
+    .dim { opacity:.65; }
+    canvas#confetti {
+      position:absolute; inset:0; width:100%; height:100%;
+      pointer-events:none;
+      border-radius:16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="confetti"></canvas>
+
+    <h1>Tre i rad – 3 X & 3 O (du vs AI) + konfetti</h1>
+
+    <div class="meta">
+      <div class="pill status" id="status">Startar...</div>
+      <div class="pill" id="counts">X: 0/3 • O: 0/3</div>
+      <div class="pill" id="who">Du: X • AI: O</div>
+    </div>
+
+    <div class="board" id="board" aria-label="Spelbräde"></div>
+
+    <div class="row">
+      <div class="help" id="help">
+        <div><b>Placera:</b> klicka en tom ruta.</div>
+        <div><b>Flytta:</b> klicka din pjäs → klicka en tom ruta.</div>
+        <div class="small">Först fyller ni <code>3</code> pjäser var. Om ingen vinner, flyttar ni istället för att placera.</div>
+      </div>
+      <div class="actions">
+        <button id="reset">Ny match</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  // ---------- Confetti (mini) ----------
+  const confettiCanvas = document.getElementById("confetti");
+  const ctx = confettiCanvas.getContext("2d");
+  let confettiParticles = [];
+  let confettiOn = false;
+  let confettiEndAt = 0;
+
+  function resizeConfetti() {
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const rect = confettiCanvas.getBoundingClientRect();
+    confettiCanvas.width = Math.floor(rect.width * dpr);
+    confettiCanvas.height = Math.floor(rect.height * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  window.addEventListener("resize", resizeConfetti);
+
+  function startConfetti(ms = 2000) {
+    resizeConfetti();
+    confettiParticles = [];
+    const rect = confettiCanvas.getBoundingClientRect();
+    const count = 160;
+    for (let i = 0; i < count; i++) {
+      confettiParticles.push({
+        x: Math.random() * rect.width,
+        y: -20 - Math.random() * rect.height * 0.3,
+        vx: (Math.random() - 0.5) * 3,
+        vy: 2 + Math.random() * 4,
+        size: 4 + Math.random() * 6,
+        rot: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 0.25,
+        // random bright-ish color
+        color: `hsl(${Math.floor(Math.random()*360)}, 90%, 55%)`,
+      });
+    }
+    confettiOn = true;
+    confettiEndAt = performance.now() + ms;
+    requestAnimationFrame(confettiTick);
+  }
+
+  function confettiTick(t) {
+    if (!confettiOn) return;
+    const rect = confettiCanvas.getBoundingClientRect();
+    ctx.clearRect(0,0,rect.width,rect.height);
+
+    for (const p of confettiParticles) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.rot += p.vr;
+      p.vy += 0.03; // gravity
+      // wrap horizontally
+      if (p.x < -20) p.x = rect.width + 20;
+      if (p.x > rect.width + 20) p.x = -20;
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size/2, -p.size/2, p.size, p.size);
+      ctx.restore();
+    }
+
+    // remove offscreen
+    confettiParticles = confettiParticles.filter(p => p.y < rect.height + 30);
+
+    if (t < confettiEndAt && confettiParticles.length) {
+      requestAnimationFrame(confettiTick);
+    } else {
+      confettiOn = false;
+      ctx.clearRect(0,0,rect.width,rect.height);
+    }
+  }
+
+  // ---------- Game ----------
+  const HUMAN = "X";
+  const AI = "O";
+
+  const elBoard  = document.getElementById("board");
+  const elStatus = document.getElementById("status");
+  const elCounts = document.getElementById("counts");
+  const elHelp   = document.getElementById("help");
+  const elReset  = document.getElementById("reset");
+
+  const LINES = [
+    [0,1,2],[3,4,5],[6,7,8],
+    [0,3,6],[1,4,7],[2,5,8],
+    [0,4,8],[2,4,6],
+  ];
+
+  let board = Array(9).fill(null);
+  let turn = HUMAN;          // randomize on reset
+  let selectedIndex = null;  // only for human move phase
+  let gameOver = false;
+  let winLine = null;
+
+  function countPieces(p, b = board) {
+    return b.reduce((acc, v) => acc + (v === p ? 1 : 0), 0);
+  }
+
+  function isPlacementPhase(b = board) {
+    return countPieces("X", b) < 3 || countPieces("O", b) < 3;
+  }
+
+  function findWinner(b = board) {
+    for (const line of LINES) {
+      const [a,b2,c] = line;
+      if (b[a] && b[a] === b[b2] && b[a] === b[c]) return { winner: b[a], line };
+    }
+    return null;
+  }
+
+  function legalMoves(player, b) {
+    const moves = [];
+    if (isPlacementPhase(b)) {
+      if (countPieces(player, b) >= 3) return moves;
+      for (let i = 0; i < 9; i++) if (b[i] === null) moves.push({ type:"place", to:i });
+    } else {
+      // move one of your pieces to an empty cell
+      const empties = [];
+      for (let i = 0; i < 9; i++) if (b[i] === null) empties.push(i);
+      for (let from = 0; from < 9; from++) {
+        if (b[from] === player) {
+          for (const to of empties) {
+            moves.push({ type:"move", from, to });
+          }
+        }
+      }
+    }
+    return moves;
+  }
+
+  function applyMove(b, player, move) {
+    const nb = b.slice();
+    if (move.type === "place") {
+      nb[move.to] = player;
+    } else {
+      nb[move.from] = null;
+      nb[move.to] = player;
+    }
+    return nb;
+  }
+
+  // Simple minimax (small state, works fine here)
+  function scoreTerminal(b, depth) {
+    const w = findWinner(b);
+    if (!w) return null;
+    // AI wants to win (+), human win (-)
+    return (w.winner === AI) ? (10 - depth) : (-10 + depth);
+  }
+
+  function minimax(b, player, depth, maxDepth) {
+    const term = scoreTerminal(b, depth);
+    if (term !== null) return { score: term, move: null };
+    if (depth >= maxDepth) return { score: 0, move: null };
+
+    const moves = legalMoves(player, b);
+    if (moves.length === 0) return { score: 0, move: null };
+
+    const isMax = (player === AI);
+    let best = { score: isMax ? -Infinity : Infinity, move: null };
+
+    for (const m of moves) {
+      const nb = applyMove(b, player, m);
+      const next = (player === "X") ? "O" : "X";
+      const res = minimax(nb, next, depth + 1, maxDepth);
+
+      if (isMax) {
+        if (res.score > best.score) best = { score: res.score, move: m };
+      } else {
+        if (res.score < best.score) best = { score: res.score, move: m };
+      }
+    }
+    return best;
+  }
+
+  function aiChooseMove() {
+    // Depth: placement has bigger branching; keep it snappy.
+    const maxDepth = isPlacementPhase(board) ? 6 : 7;
+
+    // Try minimax; if something goes weird, fallback random
+    const res = minimax(board, AI, 0, maxDepth);
+    if (res.move) return res.move;
+
+    const fallback = legalMoves(AI, board);
+    return fallback[Math.floor(Math.random() * fallback.length)] ?? null;
+  }
+
+  function setStatus(text) { elStatus.textContent = text; }
+
+  function updateCounts() {
+    elCounts.textContent = `X: ${countPieces("X")}/3 • O: ${countPieces("O")}/3`;
+  }
+
+  function phaseLabel() { return isPlacementPhase() ? "Placera" : "Flytta"; }
+
+  function render() {
+    elBoard.innerHTML = "";
+
+    const w = findWinner(board);
+    if (w && !gameOver) {
+      gameOver = true;
+      winLine = w.line;
+      setStatus(`🎉 ${w.winner} vinner!`);
+      startConfetti(2500);
+    } else if (!gameOver) {
+      const who = (turn === HUMAN) ? "Din tur" : "AI tänker";
+      setStatus(`${who} — ${phaseLabel()} (${turn})`);
+    }
+
+    updateCounts();
+
+    for (let i = 0; i < 9; i++) {
+      const btn = document.createElement("button");
+      btn.className = "cell";
+      btn.type = "button";
+      btn.textContent = board[i] ?? "";
+      if (selectedIndex === i) btn.classList.add("selected");
+      if (winLine && winLine.includes(i)) btn.classList.add("winning");
+      if (turn !== HUMAN || gameOver) btn.classList.toggle("dim", true);
+
+      btn.addEventListener("click", () => onHumanClick(i));
+      elBoard.appendChild(btn);
+    }
+
+    // help text
+    if (!gameOver) {
+      if (isPlacementPhase()) {
+        elHelp.querySelector("div:nth-child(1)").innerHTML = "<b>Placera:</b> klicka en tom ruta.";
+        elHelp.querySelector("div:nth-child(2)").innerHTML = "<b>Flytta:</b> (låst tills 3+3 är placerat)";
+      } else {
+        elHelp.querySelector("div:nth-child(1)").innerHTML = "<b>Placera:</b> (låst – 3+3 är redan ute)";
+        elHelp.querySelector("div:nth-child(2)").innerHTML = "<b>Flytta:</b> klicka din pjäs → klicka en tom ruta.";
+      }
+    }
+  }
+
+  function nextTurn() { turn = (turn === "X") ? "O" : "X"; }
+  function resetSelection() { selectedIndex = null; }
+
+  function onHumanClick(i) {
+    if (gameOver) return;
+    if (turn !== HUMAN) return; // wait for AI
+
+    const placement = isPlacementPhase();
+    const cell = board[i];
+
+    if (placement) {
+      if (cell !== null) return;
+      if (countPieces(HUMAN) >= 3) return;
+
+      board[i] = HUMAN;
+      resetSelection();
+
+      if (!findWinner(board)) {
+        nextTurn();
+        render();
+        setTimeout(aiTurn, 140);
+      } else {
+        render();
+      }
+      return;
+    }
+
+    // move phase
+    if (selectedIndex === null) {
+      if (cell === HUMAN) {
+        selectedIndex = i;
+        render();
+      }
+      return;
+    } else {
+      if (cell === HUMAN) {
+        selectedIndex = i;
+        render();
+        return;
+      }
+      if (cell !== null) return;
+
+      board[i] = HUMAN;
+      board[selectedIndex] = null;
+      resetSelection();
+
+      if (!findWinner(board)) {
+        nextTurn();
+        render();
+        setTimeout(aiTurn, 160);
+      } else {
+        render();
+      }
+    }
+  }
+
+  function aiTurn() {
+    if (gameOver) return;
+    if (turn !== AI) return;
+
+    const move = aiChooseMove();
+    if (!move) {
+      // no legal moves -> treat as stalemate, just stop
+      setStatus("Inga AI-drag möjliga.");
+      return;
+    }
+
+    board = applyMove(board, AI, move);
+    resetSelection();
+
+    if (!findWinner(board)) {
+      nextTurn();
+    }
+    render();
+  }
+
+  function resetGame() {
+    board = Array(9).fill(null);
+    selectedIndex = null;
+    gameOver = false;
+    winLine = null;
+
+    // random who starts
+    turn = (Math.random() < 0.5) ? HUMAN : AI;
+
+    render();
+    if (turn === AI) setTimeout(aiTurn, 220);
+  }
+
+  elReset.addEventListener("click", resetGame);
+
+  // init
+  resetGame();
+})();
+</script>
+</body>
+</html>
